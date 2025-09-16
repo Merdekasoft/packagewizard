@@ -53,7 +53,7 @@
 
 ## Screenshots
 
-*(Add screenshots of the wizard interface here)*
+![packagewizard](https://i.imgur.com/fzBzpNB.png)
 
 ## License
 
