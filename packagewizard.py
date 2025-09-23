@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2025 Merdekasoft, contributors, and respective authors.
 # All rights reserved.
-# 
+#
 # This file is part of Package Wizard.
 # See accompanying LICENSE file for details.
 
@@ -58,15 +58,15 @@ def decompress_xdeb(xdeb_bytes):
 class WelcomePage(QWizardPage):
     def __init__(self):
         super().__init__()
-        self.setTitle("Welcome. Today, you’re about to experience something truly remarkable.")
-        self.setSubTitle("We’re here to make installing packages not just easy, but magical.")
+        self.setTitle("Welcome. Today, you're about to experience something truly remarkable.")
+        self.setSubTitle("We're here to make installing packages not just easy, but magical.")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 10)
         layout.setSpacing(16)
 
         label = QLabel(
-            "<b>Package Wizard</b> isn’t just a tool. It’s a new way to empower your system.<br><br>"
-            "Click <b>Next</b> and let’s make something extraordinary together."
+            "<b>Package Wizard</b> isn't just a tool. It's a new way to empower your system.<br><br>"
+            "Click <b>Next</b> and let's make something extraordinary together."
         )
         label.setWordWrap(True)
         label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
@@ -84,7 +84,7 @@ class ReadmePage(QWizardPage):
         super().__init__()
         self.setProperty("class", "packagewizard")
         self.setTitle("README: The Story Behind the Package")
-        self.setSubTitle("Take a moment to discover what’s inside. Every detail matters.")
+        self.setSubTitle("Take a moment to discover what's inside. Every detail matters.")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 10)
         layout.setSpacing(12)
@@ -199,7 +199,7 @@ class ReadmePage(QWizardPage):
         )
         text_edit.setHtml(html)
 
-        label = QLabel("Here’s your backstage pass. Dive in:")
+        label = QLabel("Here's your backstage pass. Dive in:")
         label.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(label)
         layout.addWidget(text_edit, stretch=1)
@@ -213,7 +213,7 @@ class PackagePage(QWizardPage):
     def __init__(self, deb_dir):
         super().__init__()
         self.setTitle("Package Discovery")
-        self.setSubTitle("Here’s what we’ve uncovered for you—each package, crafted for excellence.")
+        self.setSubTitle("Here's what we've uncovered for you—each package, crafted for excellence.")
         self.deb_dir = deb_dir
         self.packages = {}
         self.depends = {}
@@ -394,7 +394,7 @@ class InstallPage(QWizardPage):
     def __init__(self, deb_files_getter):
         super().__init__()
         self.setTitle("Installation: The Next Leap")
-        self.setSubTitle("We’re bringing your vision to life. This step needs your trust—administrator privileges required.")
+        self.setSubTitle("We're bringing your vision to life. This step needs your trust—administrator privileges required.")
         self.deb_files_getter = deb_files_getter
 
         main_layout = QVBoxLayout(self)
@@ -497,22 +497,57 @@ class InstallPage(QWizardPage):
             self._is_complete = True
             return
 
+        # Tampilkan wizard dulu, lalu mulai proses mount+dpkg setelah UI benar-benar tampil
+        QTimer.singleShot(1, lambda: self.start_mount_and_dpkg(deb_files))
+
+    def start_mount_and_dpkg(self, deb_files):
+        deb_dir = None
+        if deb_files:
+            deb_dirs = set(os.path.dirname(f) for f in deb_files)
+            if len(deb_dirs) == 1:
+                deb_dir = deb_dirs.pop()
+            else:
+                deb_dir = os.path.dirname(deb_files[0])
+
+        mount_point = "/mnt/pkgwiz-debs"
+        deb_files_in_mount = [os.path.join(mount_point, os.path.basename(f)) for f in deb_files]
+
+        # Jangan clear log di sini, cukup tambahkan log baru
+        self.log_viewer.insertPlainText("Preparing installation...\n")
+        self.log_viewer.insertPlainText(f"Running installation script with pkexec (password will be asked once):\n")
+        QApplication.processEvents()
+
+        # Ganti dpkg -i menjadi dpkg -i --refuse-downgrade
+        script_content = f"""#!/bin/bash
+set -e
+mkdir -p "{mount_point}"
+umount "{mount_point}" 2>/dev/null || true
+mount --bind "{deb_dir}" "{mount_point}"
+dpkg -i --refuse-downgrade {' '.join(f'"{f}"' for f in deb_files_in_mount)}
+umount "{mount_point}"
+"""
+        fd, script_path = tempfile.mkstemp(suffix=".sh", prefix="pkgwiz-install-")
+        with os.fdopen(fd, "w") as f:
+            f.write(script_content)
+        os.chmod(script_path, 0o755)
+
+        self.log_viewer.insertPlainText(f"pkexec bash {script_path}\n")
+        QApplication.processEvents()
+
         self.proc = QProcess(self)
         self.proc.setProcessChannelMode(QProcess.MergedChannels)
         self.proc.readyReadStandardOutput.connect(self.on_ready_read)
-        self.proc.finished.connect(self.on_process_finished)
-
-        command = ["pkexec", "apt", "install", "-y"] + deb_files
-
-        self.log_viewer.insertPlainText(f"Running command:\n{' '.join(command)}\n")
-        self.log_viewer.insertPlainText("Please enter your password in the dialog box if prompted...\n")
-
-        self.proc.start(command[0], command[1:])
+        self.proc.readyReadStandardError.connect(self.on_ready_read)
+        self.proc.finished.connect(lambda code, status: self.on_process_finished_cleanup_script(code, status, script_path))
+        self.proc.start("pkexec", ["bash", script_path])
 
     def on_ready_read(self):
         if self.proc:
             data = self.proc.readAllStandardOutput().data().decode(errors="ignore")
+            if not data:
+                data = self.proc.readAllStandardError().data().decode(errors="ignore")
             self.log_viewer.insertPlainText(data)
+            QApplication.processEvents()
             last_progress = None
             for line in data.splitlines():
                 m = re.search(r"Progress:\s*(\d{1,3})%", line)
@@ -522,12 +557,25 @@ class InstallPage(QWizardPage):
                     m2 = re.match(r"^\s*(\d{1,3})%", line)
                     if m2:
                         last_progress = int(m2.group(1))
+                if "Unpacking" in line or "Setting up" in line:
+                    if "Unpacking" in line:
+                        last_progress = min(50, self.progress.value() + 10)
+                    elif "Setting up" in line:
+                        last_progress = min(100, self.progress.value() + 50)
             if last_progress is not None:
                 self.progress.setValue(last_progress)
             else:
                 cur = self.progress.value()
                 if cur < 99:
                     self.progress.setValue(cur + 1)
+            QApplication.processEvents()
+
+    def on_process_finished_cleanup_script(self, exit_code, exit_status, script_path):
+        try:
+            os.remove(script_path)
+        except Exception:
+            pass
+        self.on_process_finished(exit_code, exit_status)
 
     def on_process_finished(self, exit_code, exit_status):
         self._is_complete = True
@@ -579,8 +627,8 @@ class FinishPage(QWizardPage):
 
         label = QLabel(
             "<b>Congratulations!</b><br><br>"
-            "You’ve just made your system better than ever.<br>"
-            "Go ahead—close this wizard and enjoy what’s next."
+            "You've just made your system better than ever.<br>"
+            "Go ahead—close this wizard and enjoy what's next."
         )
         label.setWordWrap(True)
         label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
@@ -626,6 +674,10 @@ class ScanWizard(QWizard):
         self.addPage(self._finish_page)
 
         self.resize(700, 520)
+
+        # Disable maximize on X11 and Wayland
+        self.setWindowFlag(Qt.WindowMaximizeButtonHint, False)
+        self.setMaximumSize(self.width(), self.height())
 
         screen = QApplication.primaryScreen()
         if screen:
